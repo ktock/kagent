@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 
+	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"istio.io/istio/pkg/kube/krt"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -177,6 +178,19 @@ func (c *Compiler) compileConfiguration(ctx context.Context, agent *v1alpha3.Age
 	result.CPU = c.settings.GetCpu()
 	result.Memory = c.settings.GetMemory()
 	result.SandboxClass = (*workerPool).Spec.DefaultSandboxClass()
+	result.DelegationURL = harness.Spec.DelegationURL
+	result.DelegationServiceAccount = harness.Spec.DelegationServiceAccount
+	// The default Data scope stays empty, so it keeps the revision identity of a Harness that omits it.
+	if scope := harness.Spec.DelegationSnapshotScope; scope != v1alpha3.SnapshotScopeData {
+		result.SnapshotScope = scope
+	}
+	// The external runtime, not the compiled one, decides whether the Agent streams.
+	if capabilities := harness.Spec.DelegationCapabilities; capabilities != nil && result.AgentCard != nil {
+		if result.AgentCard.Capabilities == nil {
+			result.AgentCard.Capabilities = &a2apb.AgentCapabilities{}
+		}
+		result.AgentCard.Capabilities.Streaming = new(capabilities.Streaming)
+	}
 	// Shared agents and plugin selections can contribute the same image.
 	// Normalize once after the complete harness configuration has been compiled.
 	slices.Sort(result.SkillImages)

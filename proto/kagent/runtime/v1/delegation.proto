@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package kagent.runtime.v1;
+
+option go_package = "github.com/kagent-dev/kagent/go/api/gen/kagent/runtime/v1;runtimev1";
+
+// DelegationService gives the external runtime of a delegated revision what it
+// needs to run the revision's actors as kagent would. Only the ServiceAccount
+// the revision's Harness names as its delegation ServiceAccount may call it.
+// Every answer reflects every write kagent committed before the call, which
+// the runtime decides from, such as whether a revision is marked for deletion.
+service DelegationService {
+  rpc GetDelegatedRevision(DelegationServiceGetDelegatedRevisionRequest) returns (DelegationServiceGetDelegatedRevisionResponse);
+}
+
+message DelegationServiceGetDelegatedRevisionRequest {
+  // revision is the runtime revision whose actors the caller runs.
+  string revision = 1;
+}
+
+message DelegationServiceGetDelegatedRevisionResponse {
+  // egress_policy is the Substrate ActorEgressPolicy kagent compiles for the
+  // revision's actors, in protobuf wire format, exactly as kagent applies it to
+  // its own actors. Live grants change it, so callers fetch it again.
+  bytes egress_policy = 1;
+  // agent_card is the revision's A2A AgentCard in protobuf wire format.
+  bytes agent_card = 2;
+  // actor_template_atespace and actor_template_name name the revision's ActorTemplate.
+  string actor_template_atespace = 3;
+  string actor_template_name = 4;
+  // deleting reports that kagent marked the revision for deletion, which keeps
+  // it from being referenced until kagent deletes it or the runtime refuses the
+  // release. A deleting revision carries no egress policy or agent card.
+  bool deleting = 5;
+}

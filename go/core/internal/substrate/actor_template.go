@@ -19,6 +19,7 @@ import (
 
 	"github.com/kagent-dev/kagent/go/api/bootstrap"
 	runtimev1 "github.com/kagent-dev/kagent/go/api/gen/kagent/runtime/v1"
+	"github.com/kagent-dev/kagent/go/api/v1alpha3"
 	"github.com/kagent-dev/kagent/go/core/internal/translator"
 	"github.com/kagent-dev/kagent/go/core/pkg/env"
 	"github.com/kagent-dev/kagent/go/pkg/tracing"
@@ -128,7 +129,7 @@ func ActorTemplateForRevision(spec *translator.Revision, revisionID translator.R
 		WorkerSelector: workerSelectorForPool(workerKey),
 		SnapshotConfig: &ateapipb.SnapshotConfig{
 			StorageLocation:   spec.SnapshotLocation,
-			PreferredFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
+			PreferredFidelity: snapshotFidelity(spec.SnapshotScope),
 			// Pin the server default so immutable comparison survives creation.
 			GoldenSnapshotConfig: &ateapipb.GoldenSnapshotConfig{Mode: ateapipb.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED},
 		},
@@ -277,4 +278,12 @@ func actorResources(cpu, memory string) (*ateapipb.ResourceRequirements, error) 
 		CpuMillicores: cpuQuantity.MilliValue(),
 		MemoryBytes:   memoryQuantity.Value(),
 	}}, nil
+}
+
+// snapshotFidelity is the Substrate snapshot fidelity of scope, which keeps only volumes unless it is Full, which keeps process memory too.
+func snapshotFidelity(scope v1alpha3.SnapshotScope) ateapipb.SnapshotFidelity {
+	if scope == v1alpha3.SnapshotScopeFull {
+		return ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY
+	}
+	return ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
 }

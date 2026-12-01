@@ -311,7 +311,10 @@ func agentConfigDestinations(cfg *configv1.ADKAgentConfig, modelConfig *v1alpha3
 	}
 	switch modelConfig.Spec.Provider {
 	case v1alpha3.ModelProviderOpenAI:
-		destinations = append(destinations, "https://api.openai.com:443")
+		// A base URL override is already allowed by the walk above, and requests never reach api.openai.com.
+		if openAI := modelConfig.Spec.OpenAI; openAI == nil || openAI.BaseURL == "" {
+			destinations = append(destinations, "https://api.openai.com:443")
+		}
 	case v1alpha3.ModelProviderAnthropic:
 		destinations = append(destinations, "https://api.anthropic.com:443")
 	case v1alpha3.ModelProviderGemini:

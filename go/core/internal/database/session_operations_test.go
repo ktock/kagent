@@ -261,3 +261,28 @@ func TestLifecycleObservationUsesCurrentFields(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, claimed, "completion must not become executable when its claim is cleared")
 }
+
+// TestDelegatedRuntimeReadsSeeCommittedWrites pins the contract a delegated runtime relies on: the reads behind its TaskStore calls see every write kagent committed before, so a Session that exists is never reported gone.
+func TestDelegatedRuntimeReadsSeeCommittedWrites(t *testing.T) {
+	client := NewClient(setupTestDB(t), "public")
+	ctx := t.Context()
+	sessionFixture(t, client, ctx, "team-a", "revision", "assistant", "kagent")
+	session, _, err := client.CreateSession(ctx, newSessionRequest(uuid.NewString(), "assistant", "kagent", ""), uuid.NewString())
+	require.NoError(t, err)
+	create, err := client.BeginSessionOperation(ctx, session.Id, apiv1.RuntimeOperation_RUNTIME_OPERATION_CREATE, false)
+	require.NoError(t, err)
+	creator := uuid.New()
+	claimed, err := client.ClaimSessionOperation(ctx, session.Id, create.ID, creator)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	_, err = client.FinishSessionOperation(ctx, session.Id, create.ID, creator, "runtime.example", "delegated", "")
+	require.NoError(t, err)
+
+	// The write that made the Session ready is visible to the very next read.
+	_, err = client.GetSessionForRuntime(ctx, session.Id, "delegated")
+	require.NoError(t, err)
+	// So is its deletion, which a delegated runtime ends its own session on.
+	require.NoError(t, deleteSession(ctx, client, session.Id))
+	_, err = client.GetSessionForRuntime(ctx, session.Id, "delegated")
+	require.ErrorIs(t, err, ErrNotFound)
+}

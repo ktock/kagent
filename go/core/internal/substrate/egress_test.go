@@ -183,3 +183,39 @@ func TestEnsureActorEgressPolicyRequiresPersistedPolicy(t *testing.T) {
 	require.Zero(t, fake.created)
 	require.Zero(t, fake.updated)
 }
+
+func TestDelegatedActorEgressPolicyIsWhatEnsureApplies(t *testing.T) {
+	const kept, denied = "https://mcp.example.com:443", "https://denied.example.com:443"
+	access := egress.Access{
+		Destinations:            []string{kept, denied},
+		TokenPassthroughTargets: []egresspolicy.GatewayTarget{{Origin: kept, Header: "authorization", Prefix: "Bearer "}},
+	}
+	var failure error
+	extension := compilerFunc(func(_ context.Context, _ egresspolicy.Input, policy *ateapipb.EgressPolicy) error {
+		policy.Rules = slices.DeleteFunc(policy.Rules, func(rule *ateapipb.EgressRule) bool {
+			return slices.Contains(rule.GetHttps().GetHostnames(), "denied.example.com")
+		})
+		return failure
+	})
+	fake := &egressPolicyFake{}
+	store := egressPolicyStoreFunc(func(context.Context, string) (egress.Access, error) { return access, nil })
+	client := &Client{ControlClient: fake, cfg: Config{ControlPlaneURL: testControlPlaneURL, EgressPolicies: store, EgressPolicyCompilers: []egresspolicy.Compiler{extension}}}
+
+	for _, fail := range []bool{false, true} {
+		failure = nil
+		if fail {
+			failure = errors.New("provider unavailable")
+		}
+		_ = client.EnsureActorEgressPolicy(t.Context(), "team-a", "actor", "revision")
+		delegated, err := client.DelegatedActorEgressPolicy(t.Context(), "team-a", "revision")
+		require.NoError(t, err, "an extension failure denies all egress instead of failing")
+		require.True(t, proto.Equal(&ateapipb.EgressPolicy{Rules: fake.policy.GetRules()}, &ateapipb.EgressPolicy{Rules: delegated.GetRules()}),
+			"extension failure %v: delegated rules %v, applied rules %v", fail, delegated.GetRules(), fake.policy.GetRules())
+	}
+	require.Empty(t, fake.policy.GetRules())
+
+	unavailable := errors.New("intended policy unavailable")
+	client.cfg.EgressPolicies = egressPolicyStoreFunc(func(context.Context, string) (egress.Access, error) { return egress.Access{}, unavailable })
+	_, err := client.DelegatedActorEgressPolicy(t.Context(), "team-a", "revision")
+	require.ErrorIs(t, err, unavailable, "a policy that can't be loaded is an error, never a denial")
+}

@@ -4,11 +4,14 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
@@ -125,4 +128,94 @@ func TestActorUpstreamIdentityIsBoundAndDoesNotForwardBearer(t *testing.T) {
 	require.Error(t, provider.UpstreamAuth(request, identity, uuid.NewString()))
 	store.actorUID = "replacement"
 	require.Error(t, provider.UpstreamAuth(request, identity, target))
+}
+
+// delegatedStore is a bindingStore that also knows the Session's revision.
+type delegatedStore struct {
+	*bindingStore
+	revision *database.RuntimeRevision
+}
+
+func (s *delegatedStore) GetRuntimeRevision(_ context.Context, revision string) (*database.RuntimeRevision, error) {
+	if s.revision == nil || s.revision.Revision != revision {
+		return nil, database.ErrNotFound
+	}
+	return s.revision, nil
+}
+
+// serviceAccountUsers authenticates every caller as one Kubernetes username, as TokenReview reports it.
+type serviceAccountUsers struct {
+	authimpl.InsecureAuthenticator
+	username string
+}
+
+func (u *serviceAccountUsers) Authenticate(context.Context, http.Header, url.Values) (auth.Session, error) {
+	return auth.NewCredentialSession(auth.Principal{ID: "kubernetes:test/" + u.username, Claims: map[string]any{"username": u.username}}, nil), nil
+}
+
+func TestDelegatedRuntimeActsForItsSessions(t *testing.T) {
+	issuer := jwttest.New(t)
+	verifier, err := substrate.NewActorJWTVerifier(t.Context(), issuer.URL, issuer.CAFile, substrate.RuntimeJWTAudience)
+	require.NoError(t, err)
+	newStore := func(delegationURL, account string) *delegatedStore {
+		binding := newBinding()
+		binding.actorUID = substrate.DelegatedRuntimeUID
+		binding.session.PreparedRevision = "revision-1"
+		return &delegatedStore{bindingStore: binding, revision: &database.RuntimeRevision{
+			Revision: "revision-1", ActorTemplateAtespace: "team-a", DelegationURL: delegationURL, DelegationServiceAccount: account,
+		}}
+	}
+	const runtime = "system:serviceaccount:runtime-ns:runtime"
+	for _, tc := range []struct {
+		name          string
+		caller        string
+		delegationURL string
+		account       string
+		kagentActor   bool
+		deleted       bool
+		wantAuthErr   bool
+		wantCode      codes.Code
+	}{
+		{name: "its delegation ServiceAccount", caller: runtime, delegationURL: "http://runtime.example", account: "runtime-ns/runtime", wantCode: codes.OK},
+		{name: "a deleted Session", caller: runtime, delegationURL: "http://runtime.example", account: "runtime-ns/runtime", deleted: true, wantCode: codes.NotFound},
+		{name: "another ServiceAccount", caller: "system:serviceaccount:runtime-ns:other", delegationURL: "http://runtime.example", account: "runtime-ns/runtime", wantCode: codes.PermissionDenied},
+		{name: "a revision kagent runs itself", caller: runtime, account: "runtime-ns/runtime", wantCode: codes.PermissionDenied},
+		{name: "a revision naming no ServiceAccount", caller: runtime, delegationURL: "http://runtime.example", wantCode: codes.PermissionDenied},
+		{name: "a Session of kagent's own actor", caller: runtime, delegationURL: "http://runtime.example", account: "runtime-ns/runtime", kagentActor: true, wantCode: codes.NotFound},
+		{name: "a user", caller: "alice", delegationURL: "http://runtime.example", account: "runtime-ns/runtime", wantAuthErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newStore(tc.delegationURL, tc.account)
+			if tc.kagentActor {
+				store.actorUID = "actor-uid"
+			}
+			sessionID := store.session.Id
+			if tc.deleted {
+				store.session = nil
+			}
+			provider := runtimeauth.NewProvider(&serviceAccountUsers{username: tc.caller}, verifier, store, issuer.URL)
+			headers := http.Header{"Authorization": {"Bearer token"}, runtimeauth.DelegatedSessionHeader: {sessionID}}
+			session, err := provider.Authenticate(t.Context(), headers, nil)
+			if tc.wantAuthErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, sessionID, session.Principal().RuntimeBinding.SessionID)
+			// The TaskStore resolves the binding exactly as it does for an actor.
+			bound, err := runtimeauth.Session(auth.AuthSessionTo(t.Context(), session), store)
+			require.Equal(t, tc.wantCode, status.Code(err), "%v", err)
+			if tc.wantCode == codes.OK {
+				require.Equal(t, sessionID, bound.Id)
+				require.Equal(t, store.session.Creator, session.Principal().RuntimeBinding.CreatorID)
+			}
+		})
+	}
+}
+
+func TestServiceAccountIs(t *testing.T) {
+	require.True(t, runtimeauth.ServiceAccountIs("system:serviceaccount:ns:name", "ns/name"))
+	require.False(t, runtimeauth.ServiceAccountIs("system:serviceaccount:ns:name", "ns/other"))
+	require.False(t, runtimeauth.ServiceAccountIs("system:serviceaccount:ns:name", ""))
+	require.False(t, runtimeauth.ServiceAccountIs("ns:name", "ns/name"))
 }

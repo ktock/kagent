@@ -128,11 +128,25 @@ type HarnessWorkload struct {
 	Args []string `json:"args,omitempty"`
 }
 
+// SnapshotScope selects what a committed Substrate snapshot keeps.
+// +kubebuilder:validation:Enum=Data;Full
+type SnapshotScope string
+
+const (
+	// SnapshotScopeData keeps only the durable data volume, so a restore starts a new process.
+	SnapshotScopeData SnapshotScope = "Data"
+	// SnapshotScopeFull also keeps process memory, so a restore resumes the running process.
+	SnapshotScopeFull SnapshotScope = "Full"
+)
+
 // HarnessSpec defines a reusable runtime and its infrastructure policy.
 //
 // +kubebuilder:validation:ExactlyOneOf=kagent;codex;claude;byo
 // +kubebuilder:validation:XValidation:rule="!has(self.byo) || (has(self.workload) && has(self.workload.command) && size(self.workload.command) > 0)",message="BYO harnesses must specify workload.command"
 // +kubebuilder:validation:XValidation:rule="!has(self.byo) || (has(self.workload) && has(self.workload.image))",message="BYO harnesses must specify workload.image"
+// +kubebuilder:validation:XValidation:rule="!has(self.delegationSnapshotScope) || has(self.delegationURL)",message="delegationSnapshotScope requires delegationURL"
+// +kubebuilder:validation:XValidation:rule="!has(self.delegationCapabilities) || has(self.delegationURL)",message="delegationCapabilities requires delegationURL"
+// +kubebuilder:validation:XValidation:rule="!has(self.delegationServiceAccount) || has(self.delegationURL)",message="delegationServiceAccount requires delegationURL"
 type HarnessSpec struct {
 	// +optional
 	Kagent *KagentHarness `json:"kagent,omitempty"`
@@ -146,6 +160,27 @@ type HarnessSpec struct {
 	// +optional
 	BYO *BYOHarness `json:"byo,omitempty"`
 
+	// DelegationURL hands this Harness's Agents to the external A2A runtime that serves each at <url>/agents/<namespace>/<name>/.
+	// +kubebuilder:validation:Pattern=`^https?://[^[:space:]]+$`
+	// +optional
+	DelegationURL string `json:"delegationURL,omitempty"`
+
+	// DelegationSnapshotScope is what each snapshot of a delegated Agent's actors keeps, and defaults to Data.
+	// kagent restores only Data snapshots itself, so only an external runtime can use Full.
+	// +optional
+	DelegationSnapshotScope SnapshotScope `json:"delegationSnapshotScope,omitempty"`
+
+	// DelegationCapabilities are the A2A capabilities the external runtime supports, which the gateway advertises for this Harness's Agents.
+	// The compiled runtime's own capabilities apply when it is omitted.
+	// +optional
+	DelegationCapabilities *DelegationCapabilities `json:"delegationCapabilities,omitempty"`
+
+	// DelegationServiceAccount is the namespace/name of the Kubernetes ServiceAccount the external runtime authenticates as.
+	// kagent lets only that ServiceAccount use a delegated revision's DelegationService and its Sessions' TaskStore.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	// +optional
+	DelegationServiceAccount string `json:"delegationServiceAccount,omitempty"`
+
 	// Workload overrides the built-in runtime image and its command. BYO requires it.
 	// +optional
 	Workload HarnessWorkload `json:"workload,omitzero"`
@@ -158,6 +193,13 @@ type HarnessSpec struct {
 
 	// +required
 	Substrate RuntimeSubstratePolicy `json:"substrate"`
+}
+
+// DelegationCapabilities are the A2A capabilities of a Harness's external runtime.
+type DelegationCapabilities struct {
+	// Streaming reports whether the external runtime serves SendStreamingMessage and SubscribeToTask.
+	// +required
+	Streaming bool `json:"streaming"`
 }
 
 // +genclient

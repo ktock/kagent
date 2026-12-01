@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/kagent-dev/kagent/go/api/bootstrap"
+	"github.com/kagent-dev/kagent/go/api/v1alpha3"
 	"github.com/kagent-dev/kagent/go/core/internal/translator"
 )
 
@@ -112,6 +113,51 @@ func TestActorTemplateForRevision(t *testing.T) {
 	require.NotContains(t, environment, "KAGENT_CONFIG_JSON")
 	require.NotContains(t, environment, "KAGENT_AGENT_CARD_JSON")
 	require.NotNil(t, template.GoldenEgressPolicy)
+}
+
+func TestActorTemplateForDelegatedRevision(t *testing.T) {
+	spec := delegationTestRevision()
+	plainID, err := spec.Digest()
+	require.NoError(t, err)
+	spec.DelegationURL = "http://runtime.example.svc"
+	revisionID, err := spec.Digest()
+	require.NoError(t, err)
+	require.NotEqual(t, plainID, revisionID, "delegation must produce its own revision")
+
+	bundle, err := spec.BootstrapBundle(revisionID)
+	require.NoError(t, err)
+	template, err := ActorTemplateForRevision(spec, revisionID, bundle)
+	require.NoError(t, err)
+	require.Equal(t, ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES, template.GetSnapshotConfig().GetPreferredFidelity(), "delegation alone must not change the snapshot fidelity")
+	for _, variable := range template.GetContainers()[0].GetEnv() {
+		require.NotEqual(t, "KAGENT_EGRESS_POLICY", variable.GetName(), "the external runtime gets the compiled policy from kagent, not from the template")
+	}
+}
+
+func TestActorTemplateForFullSnapshotScope(t *testing.T) {
+	spec := delegationTestRevision()
+	spec.DelegationURL = "http://runtime.example.svc"
+	spec.SnapshotScope = v1alpha3.SnapshotScopeFull
+	revisionID, err := spec.Digest()
+	require.NoError(t, err)
+	bundle, err := spec.BootstrapBundle(revisionID)
+	require.NoError(t, err)
+	template, err := ActorTemplateForRevision(spec, revisionID, bundle)
+	require.NoError(t, err)
+	require.Equal(t, ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, template.GetSnapshotConfig().GetPreferredFidelity())
+}
+
+// delegationTestRevision returns a revision whose template the delegation tests build.
+func delegationTestRevision() *translator.Revision {
+	return &translator.Revision{ControlPlaneURL: testControlPlaneURL, CPU: "1", Memory: "1Gi",
+		Namespace: "agents", AgentName: "helper", ConfigJSON: []byte(`{}`),
+		Image:          "agent.example/image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Command:        []string{"/agent"},
+		WorkerPoolName: "default", SnapshotLocation: "snapshots",
+		AgentCard: &a2apb.AgentCard{Name: "helper", Version: "v1", Capabilities: &a2apb.AgentCapabilities{Streaming: new(true)},
+			SupportedInterfaces: []*a2apb.AgentInterface{{Url: "http://127.0.0.1:80", ProtocolBinding: "GRPC", ProtocolVersion: "1.0"}}, DefaultInputModes: []string{"text"}, DefaultOutputModes: []string{"text"}},
+		EgressDestinations: []string{"http://llama.agents.svc:8080"},
+	}
 }
 
 func TestActorTemplateStampsTheRevisionOnTheResource(t *testing.T) {

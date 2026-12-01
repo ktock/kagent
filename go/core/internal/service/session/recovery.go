@@ -79,6 +79,14 @@ func (w *ActorWorkflow) Revert(ctx context.Context, session *apiv1.Session) (*ap
 	if !lifecycleIdle(session) {
 		return session, nil
 	}
+	// A delegated Session's external runtime owns and recovers its actors, so kagent has nothing to observe or revert.
+	revision, err := w.store.GetRuntimeRevision(ctx, session.GetPreparedRevision())
+	if err != nil {
+		return nil, err
+	}
+	if revision.DelegationURL != "" {
+		return session, nil
+	}
 	// run bounds a joined attempt. Admission bounds its own reads and execution.
 	ctx, cancel := context.WithTimeout(ctx, database.RuntimeOperationTimeout)
 	defer cancel()

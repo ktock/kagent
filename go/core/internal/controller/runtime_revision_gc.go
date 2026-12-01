@@ -1,8 +1,12 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
@@ -18,7 +22,9 @@ import (
 
 type runtimeRevisionGCStore interface {
 	ListUnreferencedRuntimeRevisions(context.Context) ([]database.RuntimeArtifact, error)
+	RuntimeRevisionDelegationURL(context.Context, string) (string, error)
 	BeginRuntimeRevisionDeletion(context.Context, string) (*database.RuntimeArtifact, error)
+	AbortRuntimeRevisionDeletion(context.Context, string) error
 	DeleteRuntimeRevision(context.Context, string, string) error
 }
 
@@ -33,6 +39,8 @@ type RuntimeRevisionGC struct {
 	templates    runtimeRevisionGCClient
 	pollInterval time.Duration
 	metrics      *runtimeRevisionGCMetrics
+	// delegate asks a delegated revision's external runtime whether its ActorTemplate may be deleted.
+	delegate *http.Client
 }
 
 var (
@@ -45,7 +53,7 @@ func NewRuntimeRevisionGC(store runtimeRevisionGCStore, templates runtimeRevisio
 	if err != nil {
 		return nil, err
 	}
-	return &RuntimeRevisionGC{store: store, templates: templates, pollInterval: pollInterval, metrics: metrics}, nil
+	return &RuntimeRevisionGC{store: store, templates: templates, pollInterval: pollInterval, metrics: metrics, delegate: &http.Client{Timeout: 30 * time.Second}}, nil
 }
 
 func (r *RuntimeRevisionGC) NeedLeaderElection() bool { return true }
@@ -148,6 +156,17 @@ func (r *RuntimeRevisionGC) collect(ctx context.Context, id string) (err error) 
 	if revision == nil {
 		return nil
 	}
+	// A delegated runtime is asked only once the mark keeps the revision from being referenced again, so its answer stays true until the deletion.
+	// A marked revision is asked again after a crash, since the earlier answer may never have arrived.
+	if err := r.askDelegate(collectionCtx, *revision); err != nil {
+		logging.FromContext(ctx).InfoContext(ctx, "keeping runtime revision its delegated runtime still uses",
+			"revision", revision.Revision, "actor_template_atespace", revision.ActorTemplateAtespace,
+			"actor_template_name", revision.ActorTemplateName, "error", err)
+		if err := r.store.AbortRuntimeRevisionDeletion(collectionCtx, revision.Revision); err != nil {
+			return fmt.Errorf("abort deletion of runtime revision %s: %w", revision.Revision, err)
+		}
+		return nil
+	}
 	template, err := r.templates.GetActorTemplate(collectionCtx, revision.ActorTemplateAtespace, revision.ActorTemplateName)
 	// If runtime cleanup succeeds but database finalization fails, the durable
 	// deletion marker keeps this revision discoverable so the next sweep can
@@ -165,4 +184,42 @@ func (r *RuntimeRevisionGC) collect(ctx context.Context, id string) (err error) 
 		return fmt.Errorf("delete unreferenced runtime revision %s: %w", revision.Revision, err)
 	}
 	return nil
+}
+
+// askDelegate asks the external runtime a delegated revision names whether its ActorTemplate may be deleted, since that runtime's actors may still use it.
+// It returns nil when the revision isn't delegated, when the runtime agrees, or when the runtime doesn't implement the question, and an error that keeps the revision otherwise.
+func (r *RuntimeRevisionGC) askDelegate(ctx context.Context, revision database.RuntimeArtifact) error {
+	lookupCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	url, err := r.store.RuntimeRevisionDelegationURL(lookupCtx, revision.Revision)
+	if err != nil {
+		return fmt.Errorf("look up the delegation URL of runtime revision %s: %w", revision.Revision, err)
+	}
+	if url == "" {
+		return nil
+	}
+	body, err := json.Marshal(map[string]string{
+		"actorTemplateAtespace": revision.ActorTemplateAtespace,
+		"actorTemplateName":     revision.ActorTemplateName,
+		"actorTemplateUid":      revision.ActorTemplateUID,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(url, "/")+"/revisions/"+revision.Revision+"/release", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.delegate.Do(req)
+	if err != nil {
+		return fmt.Errorf("ask the delegated runtime: %w", err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNotFound:
+		// A runtime without the question leaves the decision to kagent.
+		return nil
+	}
+	return fmt.Errorf("the delegated runtime answered %s", resp.Status)
 }

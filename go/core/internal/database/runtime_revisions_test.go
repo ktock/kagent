@@ -758,3 +758,31 @@ func TestBootstrapPublicationIsAtomic(t *testing.T) {
 	_, err = c.GetBootstrapBinding(ctx, "team-a", "template")
 	require.ErrorIs(t, err, ErrNotFound)
 }
+
+func TestRuntimeRevisionDeletionAbort(t *testing.T) {
+	client := NewClient(setupTestDB(t), "public")
+	ctx := t.Context()
+	sessionFixture(t, client, ctx, "team-a", "revision", "assistant", "kagent")
+	require.NoError(t, client.RetireAgentIdentities(ctx, "team-a", "assistant"))
+
+	claimed, err := client.BeginRuntimeRevisionDeletion(ctx, "revision")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	stored, err := client.GetRuntimeRevision(ctx, "revision")
+	require.NoError(t, err)
+	require.NotNil(t, stored.DeletedAt, "the mark keeps the revision from being referenced")
+
+	// A delegated runtime that refused the release gets the revision back unmarked and intact.
+	require.NoError(t, client.AbortRuntimeRevisionDeletion(ctx, "revision"))
+	stored, err = client.GetRuntimeRevision(ctx, "revision")
+	require.NoError(t, err)
+	require.Nil(t, stored.DeletedAt)
+	require.NoError(t, client.DeleteRuntimeRevision(ctx, "revision", "revision-actor-uid"))
+	_, err = client.GetRuntimeRevision(ctx, "revision")
+	require.NoError(t, err, "an unmarked revision is never finalized")
+
+	// A later sweep marks it again.
+	claimed, err = client.BeginRuntimeRevisionDeletion(ctx, "revision")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+}

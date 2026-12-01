@@ -55,6 +55,10 @@ CREATE TABLE agent_revision (
     agent_name TEXT NOT NULL,
     agent_uid TEXT NOT NULL,
     agent_card BYTEA NOT NULL,
+    -- A non-empty delegation_url names the external A2A runtime that owns the actors of this revision's Sessions instead of kagent.
+    delegation_url TEXT NOT NULL DEFAULT '',
+    -- delegation_service_account is the namespace/name of the ServiceAccount the external runtime authenticates as.
+    delegation_service_account TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (revision) REFERENCES runtime_revision(revision) ON DELETE CASCADE
 );
 CREATE INDEX agent_revision_source_idx ON agent_revision (agent_name, revision);
@@ -318,7 +322,7 @@ CREATE INDEX scheduled_run_execution_pending_idx ON scheduled_run_execution (nex
     WHERE state IN ('SCHEDULED_RUN_EXECUTION_STATE_PENDING', 'SCHEDULED_RUN_EXECUTION_STATE_RUNNING');
 
 CREATE VIEW agent_runtime_revision AS
-    SELECT r.*, a.agent_name, a.agent_uid, a.agent_card
+    SELECT r.*, a.agent_name, a.agent_uid, a.agent_card, a.delegation_url, a.delegation_service_account
     FROM runtime_revision r JOIN agent_revision a USING (revision) WHERE r.kind = 'agent';
 
 CREATE VIEW session_record AS

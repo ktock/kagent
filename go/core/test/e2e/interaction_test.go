@@ -630,6 +630,7 @@ func TestSessionTaskPersistenceAndReconnect(t *testing.T) {
 			t.Fatalf("listed tasks = %#v, want only task %s in context %s", listed, task.ID, fixture.sessionID)
 		}
 
+		skipUnderDelegation(t, "the delegated runtime does not support A2A streaming")
 		stream, err := fixture.client.SubscribeToTask(fixture.ctx, &a2apb.SubscribeToTaskRequest{Tenant: fixture.tenant, Id: string(task.ID)})
 		if err != nil {
 			t.Fatalf("reconnect to completed task: %v", err)

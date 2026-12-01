@@ -132,6 +132,9 @@ func TestE2ECLISessionDiscoveryAndInvoke(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
+				if tt.stream {
+					skipUnderDelegation(t, "the delegated runtime does not support A2A streaming")
+				}
 				args := append(append([]string{}, baseArgs...),
 					"--output-format", tt.format,
 					"agent", "invoke",

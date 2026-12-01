@@ -25,6 +25,7 @@ type SessionQuiescence struct {
 // dispatch, checkpoints, lifecycle operations, or row locks. Already claimed
 // work is excluded: its runtime outcome may be uncertain and cannot be retried
 // by another worker. Suspended/deleted sessions need no automatic runtime work.
+// Neither do delegated sessions, whose external runtime cannot suspend between tasks.
 func (c *Client) HasPendingSessionQuiescence(ctx context.Context) (bool, error) {
 	return queryOne(ctx, c.db, `
 		SELECT EXISTS (
@@ -32,6 +33,7 @@ func (c *Client) HasPendingSessionQuiescence(ctx context.Context) (bool, error) 
 			WHERE e.published AND e.quiescence_pending = TRUE
 			  AND e.quiescence_executor_id IS NULL
 			  AND i.state = 'RUNTIME_STATE_READY'
+			  AND NOT EXISTS (SELECT 1 FROM agent_revision WHERE revision = i.prepared_revision AND delegation_url <> '')
 		)
 	`, pgx.RowTo[bool])
 }
@@ -40,6 +42,7 @@ func (c *Client) HasPendingSessionQuiescence(ctx context.Context) (bool, error) 
 // version. A new turn supersedes unclaimed idle work; a claim blocks task writes,
 // checkpoints, and explicit lifecycle operations until it finishes. Missing work
 // returns ErrNotFound. Uncertain issued work is never reassigned after a timeout.
+// Delegated sessions are never claimed, since their external runtime owns their actors.
 func (c *Client) ClaimSessionQuiescence(ctx context.Context) (*SessionQuiescence, error) {
 	var result *SessionQuiescence
 	err := c.withTx(ctx, func(tx pgx.Tx) error {
@@ -55,6 +58,7 @@ func (c *Client) ClaimSessionQuiescence(ctx context.Context) (*SessionQuiescence
 			  AND e.quiescence_executor_id IS NULL
 			  AND i.state = 'RUNTIME_STATE_READY'
 			  AND i.operation = 'RUNTIME_OPERATION_NONE'
+			  AND NOT EXISTS (SELECT 1 FROM agent_revision WHERE revision = i.prepared_revision AND delegation_url <> '')
 			  AND (i.dispatch_expires_at IS NULL OR i.dispatch_expires_at <= clock_timestamp())
 			  AND NOT EXISTS (SELECT 1 FROM session_checkpoint WHERE source_session_id = i.id AND state = 'CREATING')
 			ORDER BY e.sequence LIMIT 1 FOR UPDATE OF i SKIP LOCKED

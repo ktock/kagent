@@ -56,6 +56,37 @@ spec:
               codex:
                 description: CodexHarness selects the Codex runtime adapter.
                 type: object
+              delegationCapabilities:
+                description: |-
+                  DelegationCapabilities are the A2A capabilities the external runtime supports, which the gateway advertises for this Harness's Agents.
+                  The compiled runtime's own capabilities apply when it is omitted.
+                properties:
+                  streaming:
+                    description: Streaming reports whether the external runtime serves
+                      SendStreamingMessage and SubscribeToTask.
+                    type: boolean
+                required:
+                - streaming
+                type: object
+              delegationServiceAccount:
+                description: |-
+                  DelegationServiceAccount is the namespace/name of the Kubernetes ServiceAccount the external runtime authenticates as.
+                  kagent lets only that ServiceAccount use a delegated revision's DelegationService and its Sessions' TaskStore.
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                type: string
+              delegationSnapshotScope:
+                description: |-
+                  DelegationSnapshotScope is what each snapshot of a delegated Agent's actors keeps, and defaults to Data.
+                  kagent restores only Data snapshots itself, so only an external runtime can use Full.
+                enum:
+                - Data
+                - Full
+                type: string
+              delegationURL:
+                description: DelegationURL hands this Harness's Agents to the external
+                  A2A runtime that serves each at <url>/agents/<namespace>/<name>/.
+                pattern: ^https?://[^[:space:]]+$
+                type: string
               env:
                 items:
                   description: RuntimeEnvVar configures one literal runtime environment
@@ -257,6 +288,12 @@ spec:
                 && size(self.workload.command) > 0)'
             - message: BYO harnesses must specify workload.image
               rule: '!has(self.byo) || (has(self.workload) && has(self.workload.image))'
+            - message: delegationSnapshotScope requires delegationURL
+              rule: '!has(self.delegationSnapshotScope) || has(self.delegationURL)'
+            - message: delegationCapabilities requires delegationURL
+              rule: '!has(self.delegationCapabilities) || has(self.delegationURL)'
+            - message: delegationServiceAccount requires delegationURL
+              rule: '!has(self.delegationServiceAccount) || has(self.delegationURL)'
             - message: exactly one of the fields in [kagent codex claude byo] must
                 be set
               rule: (has(self.kagent)?1:0)+(has(self.codex)?1:0)+(has(self.claude)?1:0)+(has(self.byo)?1:0)

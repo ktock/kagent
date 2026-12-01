@@ -2,7 +2,10 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -147,11 +150,13 @@ func TestRuntimeRevisionGCDeadlineAndCancellation(t *testing.T) {
 type fakeGCStore struct {
 	mu               sync.Mutex
 	revisions        []database.RuntimeArtifact
+	delegationURLs   map[string]string
 	listErr          error
 	lists            int
 	deleted          []string
 	listFunc         func(context.Context, int) ([]database.RuntimeArtifact, error)
 	begun            []string
+	aborted          []string
 	beginErr         error
 	finalizeErr      error
 	skipClaim        bool
@@ -193,6 +198,12 @@ func (s *fakeGCStore) ListUnreferencedRuntimeRevisions(ctx context.Context) ([]d
 	return revisions, err
 }
 
+func (s *fakeGCStore) RuntimeRevisionDelegationURL(_ context.Context, id string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.delegationURLs[id], nil
+}
+
 func (s *fakeGCStore) BeginRuntimeRevisionDeletion(_ context.Context, id string) (*database.RuntimeArtifact, error) {
 	time.Sleep(s.beginDelay)
 	s.mu.Lock()
@@ -210,6 +221,13 @@ func (s *fakeGCStore) BeginRuntimeRevisionDeletion(_ context.Context, id string)
 		}
 	}
 	return nil, nil
+}
+
+func (s *fakeGCStore) AbortRuntimeRevisionDeletion(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.aborted = append(s.aborted, id)
+	return nil
 }
 
 func (s *fakeGCStore) DeleteRuntimeRevision(_ context.Context, id, _ string) error {
@@ -305,6 +323,84 @@ func TestCollectableTemplate(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, test.uid, uid)
 			require.Equal(t, test.gone, gone)
+		})
+	}
+}
+
+func TestRuntimeRevisionGCAsksDelegatedRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		hang        bool
+		delegated   bool
+		deleting    bool
+		referenced  bool
+		wantAsked   bool
+		wantDeleted bool
+	}{
+		{name: "agreed", status: http.StatusOK, delegated: true, wantAsked: true, wantDeleted: true},
+		{name: "not implemented", status: http.StatusNotFound, delegated: true, wantAsked: true, wantDeleted: true},
+		{name: "in use", status: http.StatusConflict, delegated: true, wantAsked: true},
+		{name: "failed", status: http.StatusInternalServerError, delegated: true, wantAsked: true},
+		{name: "timed out", hang: true, delegated: true, wantAsked: true},
+		{name: "not delegated", wantDeleted: true},
+		{name: "referenced again before the mark", status: http.StatusOK, delegated: true, referenced: true},
+		{name: "marked before a crash, agreed", status: http.StatusOK, delegated: true, deleting: true, wantAsked: true, wantDeleted: true},
+		{name: "marked before a crash, in use", status: http.StatusConflict, delegated: true, deleting: true, wantAsked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			var mu sync.Mutex
+			store := &fakeGCStore{delegationURLs: map[string]string{}, skipClaim: tc.referenced}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var body map[string]string
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				mu.Lock()
+				asked = append(asked, req.URL.Path+" "+body["actorTemplateAtespace"]+"/"+body["actorTemplateName"])
+				mu.Unlock()
+				// The revision is marked by the time its runtime is asked, so the answer holds until the deletion.
+				store.mu.Lock()
+				marked := slices.Contains(store.begun, "rev-1")
+				store.mu.Unlock()
+				require.True(t, marked, "the delegated runtime was asked before the revision was marked")
+				if tc.hang {
+					<-req.Context().Done()
+					return
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer server.Close()
+			// The fake's templates have their name as their UID, which the revision records.
+			revision := database.RuntimeArtifact{Revision: "rev-1", ActorTemplateAtespace: "demo", ActorTemplateName: "agent-rev-1", ActorTemplateUID: "agent-rev-1"}
+			if tc.deleting {
+				now := time.Now()
+				revision.DeletedAt = &now
+			}
+			store.revisions = []database.RuntimeArtifact{revision}
+			if tc.delegated {
+				store.delegationURLs["rev-1"] = server.URL + "/"
+			}
+			collector, _ := newTestRuntimeRevisionGC(t, store, &fakeGCTemplates{})
+			collector.delegate.Timeout = 100 * time.Millisecond
+			collector.sweep(context.Background())
+
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.wantAsked {
+				require.Equal(t, []string{"/revisions/rev-1/release demo/agent-rev-1"}, asked)
+			} else {
+				require.Empty(t, asked)
+			}
+			if tc.wantDeleted {
+				require.Equal(t, []string{"rev-1"}, store.deleted)
+				require.Empty(t, store.aborted)
+			} else {
+				require.Empty(t, store.deleted)
+			}
+			// A revision its runtime refused is unmarked, so it can be referenced again.
+			if tc.wantAsked && !tc.wantDeleted {
+				require.Equal(t, []string{"rev-1"}, store.aborted)
+			}
 		})
 	}
 }

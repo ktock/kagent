@@ -3,6 +3,7 @@ package substrate
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	ateapipb "go.ate.dev/substrate/api/ateapi/v1"
@@ -25,6 +26,25 @@ func (c *Client) CheckActorEgressPolicy(ctx context.Context, atespace, revision 
 	}
 	_, err = compileActorEgressPolicy(ctx, atespace, access, c.cfg.ControlPlaneURL, c.cfg.EgressPolicyCompilers)
 	return err
+}
+
+// DelegatedActorEgressPolicy returns the policy EnsureActorEgressPolicy would
+// apply to an actor of revision in atespace, for an external runtime that
+// applies it itself. An extension failure denies all egress, as there.
+func (c *Client) DelegatedActorEgressPolicy(ctx context.Context, atespace, revision string) (*ateapipb.EgressPolicy, error) {
+	if c.cfg.EgressPolicies == nil {
+		return nil, fmt.Errorf("actor egress policy store is required")
+	}
+	access, err := c.cfg.EgressPolicies.GetRuntimeEgressPolicy(ctx, revision)
+	if err != nil {
+		return nil, fmt.Errorf("load intended actor egress: %w", err)
+	}
+	policy, err := compileActorEgressPolicy(ctx, atespace, access, c.cfg.ControlPlaneURL, c.cfg.EgressPolicyCompilers)
+	if err != nil {
+		slog.WarnContext(ctx, "denying delegated actor egress after extension failure", "revision", revision, "error", err)
+		return &ateapipb.EgressPolicy{Metadata: &ateapipb.ResourceMetadata{Atespace: atespace, Name: "default"}}, nil
+	}
+	return policy, nil
 }
 
 // EnsureActorEgressPolicy installs current authorization without restarting the

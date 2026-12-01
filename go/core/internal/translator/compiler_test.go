@@ -1146,3 +1146,34 @@ func TestRevisionDigestIncludesTokenPassthroughTargets(t *testing.T) {
 	require.NotEqual(t, without, bearer)
 	require.NotEqual(t, bearer, digest(), "the header is part of revision identity")
 }
+
+func TestCompileAgentAdvertisesDelegatedStreaming(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		capabilities *v1alpha3.DelegationCapabilities
+		want         bool
+	}{
+		{name: "omitted keeps the runtime's own", want: true},
+		{name: "streaming", capabilities: &v1alpha3.DelegationCapabilities{Streaming: true}, want: true},
+		{name: "no streaming", capabilities: &v1alpha3.DelegationCapabilities{}, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			harness := &v1alpha3.Harness{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "delegated"},
+				Spec: v1alpha3.HarnessSpec{
+					BYO:                    &v1alpha3.BYOHarness{},
+					DelegationURL:          "http://runtime.example.svc",
+					DelegationCapabilities: tt.capabilities,
+					Workload:               v1alpha3.HarnessWorkload{Image: new("example.com/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), Command: []string{"/agent"}},
+					Substrate: v1alpha3.RuntimeSubstratePolicy{
+						WorkerPoolRef: corev1.LocalObjectReference{Name: "default"}, SnapshotPolicy: v1alpha3.RuntimeSnapshotPolicy{Location: "snapshots"},
+					},
+				},
+			}
+			template := &v1alpha3.AgentTemplate{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "assistant"}}
+			result, err := compiler(t, harness).CompileAgent(context.Background(), inlineAgent(harness, template))
+			require.NoError(t, err)
+			require.Equal(t, tt.want, result.AgentCard.GetCapabilities().GetStreaming())
+		})
+	}
+}

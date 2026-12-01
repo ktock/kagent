@@ -612,8 +612,25 @@ func sendTracingMessage(t *testing.T, fixture *interactionFixture, text string) 
 	return turn
 }
 
+// delegatedFixtures reports whether the installed Harness fixtures delegate their Agents to an external A2A runtime.
+func delegatedFixtures() bool {
+	return strings.EqualFold(strings.TrimSpace(kagentenv.E2EDelegated.Get()), "true")
+}
+
+// skipUnderDelegation skips the rest of the case for reason when the Harness fixtures delegate their Agents.
+func skipUnderDelegation(t *testing.T, reason string) {
+	t.Helper()
+	if delegatedFixtures() {
+		t.Skip(reason)
+	}
+}
+
 func assertActorSuspended(t *testing.T, fixture *interactionFixture) {
 	t.Helper()
+	if delegatedFixtures() {
+		t.Log("not checking the Session's actor, which the delegated runtime owns")
+		return
+	}
 	actorID := substrate.ActorName(fixture.sessionID)
 	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(t.Context(), "x-user-id", "e2e"), 30*time.Second)
 	defer cancel()

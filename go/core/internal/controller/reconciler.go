@@ -416,7 +416,9 @@ func (r *Reconciler) reconcileAgent(ctx context.Context, key string) error {
 		Credentials:             target.Revision.Credentials,
 		TokenPassthroughTargets: target.Revision.TokenPassthroughTargets,
 		ActorTemplateAtespace:   desiredRef.GetAtespace(), ActorTemplateName: desiredRef.GetName(),
-		ActorTemplateSpecDigest: digest,
+		ActorTemplateSpecDigest:  digest,
+		DelegationURL:            target.Revision.DelegationURL,
+		DelegationServiceAccount: target.Revision.DelegationServiceAccount,
 	}
 	observed, err := r.templates.GetActorTemplate(ctx, desiredRef.GetAtespace(), desiredRef.GetName())
 	if status.Code(err) == codes.NotFound {

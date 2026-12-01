@@ -534,6 +534,30 @@ func TestGatewayReadsTasksWhileSuspended(t *testing.T) {
 	}
 }
 
+func TestGatewayAdvertisesOnlyRuntimeStreaming(t *testing.T) {
+	store := &gatewayTestStore{
+		revision: &database.RuntimeRevision{
+			Revision: "revision-1",
+			AgentCard: &a2apb.AgentCard{
+				Name: "assistant", Version: "v1",
+				SupportedInterfaces: []*a2apb.AgentInterface{{Url: "http://127.0.0.1:80", ProtocolBinding: "GRPC", ProtocolVersion: "1.0"}},
+				Capabilities:        &a2apb.AgentCapabilities{Streaming: new(false)},
+				DefaultInputModes:   []string{"text"}, DefaultOutputModes: []string{"text"},
+			},
+		},
+	}
+	gateway := newTestGateway(store, &gatewayTestAuthorizer{}, &gatewayTestDialer{}, gatewayTestURL)
+
+	card, err := gateway.GetExtendedAgentCard(gatewayTestContext(), &a2atype.GetExtendedAgentCardRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The gateway streams only what the runtime streams, but serves the rest itself.
+	if card.Capabilities.Streaming || !card.Capabilities.ExtendedAgentCard || !card.Capabilities.PushNotifications {
+		t.Fatalf("gateway capabilities = %#v, want streaming only as the runtime states it", card.Capabilities)
+	}
+}
+
 func TestGatewayBuildsAgentCardFromAgentRevision(t *testing.T) {
 	store := &gatewayTestStore{
 		revision: &database.RuntimeRevision{
@@ -541,7 +565,7 @@ func TestGatewayBuildsAgentCardFromAgentRevision(t *testing.T) {
 			AgentCard: &a2apb.AgentCard{
 				Name: "assistant", Description: "pinned description", Version: "v1",
 				SupportedInterfaces: []*a2apb.AgentInterface{{Url: "http://127.0.0.1:80", ProtocolBinding: "GRPC", ProtocolVersion: "1.0"}},
-				Capabilities:        &a2apb.AgentCapabilities{PushNotifications: new(true), Extensions: []*a2apb.AgentExtension{{Uri: "https://kagent.dev/extensions/hitl/v1"}}},
+				Capabilities:        &a2apb.AgentCapabilities{Streaming: new(true), PushNotifications: new(true), Extensions: []*a2apb.AgentExtension{{Uri: "https://kagent.dev/extensions/hitl/v1"}}},
 				DefaultInputModes:   []string{"text"}, DefaultOutputModes: []string{"text"},
 			},
 		},
@@ -567,7 +591,7 @@ func TestGatewayBuildsAgentCardFromAgentRevision(t *testing.T) {
 	if !card.Capabilities.Streaming || !card.Capabilities.ExtendedAgentCard || !card.Capabilities.PushNotifications {
 		t.Fatalf("gateway capabilities = %#v", card.Capabilities)
 	}
-	// Transport and streaming are the gateway's to state, but extensions describe
+	// Transport is the gateway's to state, but streaming and extensions describe
 	// what the runtime can negotiate. Replacing the whole struct used to drop them,
 	// which left a client no way to discover that an agent's question is answerable
 	// while the card still looked complete.

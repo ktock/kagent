@@ -166,8 +166,10 @@ func (g *Gateway) GetExtendedAgentCard(ctx context.Context, req *a2a.GetExtended
 	// erase. A client discovers HITL by reading this card, so wiping it made
 	// answering an agent's question undiscoverable while the card still rendered
 	// perfectly.
-	extensions := card.Capabilities.Extensions
-	card.Capabilities = a2a.AgentCapabilities{Streaming: true, ExtendedAgentCard: true, PushNotifications: true, Extensions: extensions}
+	// Streaming is the runtime's too, since the gateway streams only what the
+	// runtime streams to it.
+	extensions, streaming := card.Capabilities.Extensions, card.Capabilities.Streaming
+	card.Capabilities = a2a.AgentCapabilities{Streaming: streaming, ExtendedAgentCard: true, PushNotifications: true, Extensions: extensions}
 	card.SecurityRequirements = nil
 	card.SecuritySchemes = nil
 	card.Signatures = nil

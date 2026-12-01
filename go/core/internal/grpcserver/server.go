@@ -30,6 +30,7 @@ import (
 	"github.com/kagent-dev/kagent/go/core/internal/service/agentidentity"
 	"github.com/kagent-dev/kagent/go/core/internal/service/bootstrap"
 	"github.com/kagent-dev/kagent/go/core/internal/service/checkpoint"
+	"github.com/kagent-dev/kagent/go/core/internal/service/delegation"
 	"github.com/kagent-dev/kagent/go/core/internal/service/kubecrud"
 	memoryservice "github.com/kagent-dev/kagent/go/core/internal/service/memory"
 	modelservice "github.com/kagent-dev/kagent/go/core/internal/service/model"
@@ -51,7 +52,9 @@ const (
 )
 
 type Config struct {
-	BootstrapService       *bootstrap.Service
+	BootstrapService *bootstrap.Service
+	// DelegationService answers the external runtimes of delegated revisions, and is optional.
+	DelegationService      *delegation.Service
 	SandboxService         *sandbox.Service
 	BindAddress            string
 	MaxMessageBytes        int
@@ -156,6 +159,9 @@ func New(config Config) (*Server, error) {
 	apiv1.RegisterPromptTemplateServiceServer(grpcServer, newPromptTemplateServer(config.PromptTemplateService))
 	runtimev1.RegisterMemoryServiceServer(grpcServer, newMemoryServer(config.MemoryService))
 	runtimev1.RegisterTaskStoreServiceServer(grpcServer, &taskStoreServer{service: config.TaskStoreService})
+	if config.DelegationService != nil {
+		runtimev1.RegisterDelegationServiceServer(grpcServer, &delegationServer{service: config.DelegationService})
+	}
 	apiv1.RegisterSessionServiceServer(grpcServer, &sessionServer{service: config.SessionService})
 	apiv1.RegisterScheduledRunServiceServer(grpcServer, &scheduledRunServer{service: config.ScheduledRunService})
 	apiv1.RegisterCheckpointServiceServer(grpcServer, &checkpointServer{service: config.CheckpointService})

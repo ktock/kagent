@@ -54,6 +54,7 @@ func TestSessionHTTPInteraction(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, task, persisted)
 
+		skipUnderDelegation(t, "the delegated runtime does not support A2A streaming")
 		request.Message = a2atype.NewMessage(a2atype.MessageRoleUser, a2atype.NewTextPart("What is 2+2?"))
 		request.Message.ContextID = fixture.sessionID
 		var streamedID a2atype.TaskID

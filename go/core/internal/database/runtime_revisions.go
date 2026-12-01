@@ -162,13 +162,13 @@ func (c *Client) RecordRuntimeRevision(ctx context.Context, revision RuntimeRevi
 			return err
 		}
 		result, err := tx.Exec(ctx, `
-			INSERT INTO agent_revision (revision, agent_name, agent_uid, agent_card, bootstrap_bundle)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO agent_revision (revision, agent_name, agent_uid, agent_card, bootstrap_bundle, delegation_url, delegation_service_account)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (revision) DO UPDATE SET
 			    bootstrap_bundle = COALESCE(agent_revision.bootstrap_bundle, EXCLUDED.bootstrap_bundle)
 			WHERE EXCLUDED.bootstrap_bundle IS NULL OR agent_revision.bootstrap_bundle IS NULL
 			    OR agent_revision.bootstrap_bundle = EXCLUDED.bootstrap_bundle
-		`, revision.Revision, revision.AgentName, revision.AgentUID, card, bundle)
+		`, revision.Revision, revision.AgentName, revision.AgentUID, card, bundle, revision.DelegationURL, revision.DelegationServiceAccount)
 		if err != nil {
 			return fmt.Errorf("record agent revision: %w", err)
 		}
@@ -199,7 +199,7 @@ func (c *Client) GetRuntimeRevision(ctx context.Context, revision string) (*Runt
 	row, err := queryOne(ctx, c.db, `
 		SELECT revision, namespace, agent_name, agent_uid,
 		    source_snapshot, egress_destinations, token_passthrough_targets, credentials, actor_template_atespace, actor_template_name, actor_template_uid,
-		    actor_template_spec_digest, agent_card, deleted_at FROM agent_runtime_revision WHERE revision = $1
+		    actor_template_spec_digest, agent_card, delegation_url, delegation_service_account, deleted_at FROM agent_runtime_revision WHERE revision = $1
 	`, pgx.RowToStructByName[runtimeRevisionRow], revision)
 	if err != nil {
 		return nil, fmt.Errorf("get runtime revision %s: %w", revision, notFoundOr(err))
@@ -271,6 +271,8 @@ func toRuntimeRevision(row runtimeRevisionRow) (*RuntimeRevision, error) {
 		Credentials:             credentials,
 		ActorTemplateAtespace:   row.ActorTemplateAtespace, ActorTemplateName: row.ActorTemplateName,
 		ActorTemplateUID: row.ActorTemplateUID, ActorTemplateSpecDigest: row.ActorTemplateSpecDigest,
+		DelegationURL: row.DelegationURL, DelegationServiceAccount: row.DelegationServiceAccount,
+		DeletedAt: row.DeletedAt,
 	}, nil
 }
 
@@ -317,7 +319,7 @@ func getAvailableRuntimeRevisionForUpdate(ctx context.Context, tx pgx.Tx, revisi
 	return queryOne(ctx, tx, `
   SELECT revision, namespace, agent_name, agent_uid,
    source_snapshot, egress_destinations, token_passthrough_targets, credentials, actor_template_atespace, actor_template_name, actor_template_uid,
-   actor_template_spec_digest, agent_card, deleted_at FROM agent_runtime_revision WHERE revision = $1
+   actor_template_spec_digest, agent_card, delegation_url, delegation_service_account, deleted_at FROM agent_runtime_revision WHERE revision = $1
  `, pgx.RowToStructByName[runtimeRevisionRow], revision)
 }
 
@@ -375,6 +377,16 @@ func recordRuntimeRevision(ctx context.Context, tx pgx.Tx, revision runtimeRevis
 	return lockRuntimeRevisionForReference(ctx, tx, revision.Revision, revision.Kind)
 }
 
+// RuntimeRevisionDelegationURL returns the delegation URL of an agent revision,
+// or empty when kagent owns its actors or the revision isn't an agent's.
+func (c *Client) RuntimeRevisionDelegationURL(ctx context.Context, revision string) (string, error) {
+	url, err := queryOne(ctx, c.db, `SELECT delegation_url FROM agent_revision WHERE revision = $1`, pgx.RowTo[string], revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return url, err
+}
+
 // BeginRuntimeRevisionDeletion marks an unreferenced revision as deleting,
 // preventing new references before runtime cleanup. Retrying returns the pending
 // revision; nil means the revision is missing or still referenced.
@@ -400,6 +412,13 @@ func (c *Client) BeginRuntimeRevisionDeletion(ctx context.Context, revision stri
 		return nil
 	})
 	return result, err
+}
+
+// AbortRuntimeRevisionDeletion clears the deletion mark of a revision whose
+// delegated runtime still uses it, so it can be referenced again. Nothing was
+// cleaned up yet, since the runtime is asked before any cleanup.
+func (c *Client) AbortRuntimeRevisionDeletion(ctx context.Context, revision string) error {
+	return execSQL(ctx, c.db, `UPDATE runtime_revision SET deleted_at = NULL WHERE revision = $1`, revision)
 }
 
 // DeleteRuntimeRevision atomically releases retired success pointers and removes
@@ -453,20 +472,22 @@ func (c *Client) DeleteRuntimeRevision(ctx context.Context, revision, actorTempl
 }
 
 type runtimeRevisionRow struct {
-	Revision                string
-	Namespace               string
-	AgentName               string
-	AgentUID                string
-	SourceSnapshot          []byte
-	EgressDestinations      []string
-	TokenPassthroughTargets []egresspolicy.GatewayTarget
-	Credentials             []egress.Credential
-	ActorTemplateAtespace   string
-	ActorTemplateName       string
-	ActorTemplateUID        string
-	ActorTemplateSpecDigest string
-	AgentCard               []byte
-	DeletedAt               *time.Time
+	Revision                 string
+	Namespace                string
+	AgentName                string
+	AgentUID                 string
+	SourceSnapshot           []byte
+	EgressDestinations       []string
+	TokenPassthroughTargets  []egresspolicy.GatewayTarget
+	Credentials              []egress.Credential
+	ActorTemplateAtespace    string
+	ActorTemplateName        string
+	ActorTemplateUID         string
+	ActorTemplateSpecDigest  string
+	AgentCard                []byte
+	DelegationURL            string
+	DelegationServiceAccount string
+	DeletedAt                *time.Time
 }
 
 // GoldenRetry is a revision's golden build retry state since its last success.

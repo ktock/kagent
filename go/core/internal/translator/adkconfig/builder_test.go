@@ -153,6 +153,36 @@ func openAIModel(name, baseURL string) *v1alpha3.ModelConfig {
 	}
 }
 
+func TestOpenAIEgressDestination(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		openAI *v1alpha3.OpenAIConfig
+		want   string
+	}{
+		{name: "default endpoint", want: "https://api.openai.com:443"},
+		{name: "base URL override", openAI: &v1alpha3.OpenAIConfig{BaseURL: "http://llama.example.svc:8080/v1"}, want: "http://llama.example.svc:8080"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := &v1alpha3.ModelConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "openai", Namespace: "test"},
+				Spec: v1alpha3.ModelConfigSpec{
+					Provider: v1alpha3.ModelProviderOpenAI, Model: "gpt-4.1-mini", OpenAI: test.openAI,
+				},
+			}
+			collections := contextTestCollections(t, model)
+			result, err := NewBuilder(krt.TestingDummyContext{}, collections).Build(context.Background(),
+				&translator.HarnessInput{
+					Harness: &translator.HarnessConfiguration{Spec: v1alpha3.HarnessSpec{Kagent: &v1alpha3.KagentHarness{}}},
+					Root: &translator.AgentInput{
+						Template:            &translator.TemplateConfiguration{Name: "pi", Namespace: "test"},
+						ResolvedModelConfig: resolvedModel(t, collections, "openai"),
+					}})
+			require.NoError(t, err)
+			require.Equal(t, []string{test.want}, result.Egress)
+		})
+	}
+}
+
 func TestMistralEgressDestination(t *testing.T) {
 	for _, test := range []struct {
 		name    string

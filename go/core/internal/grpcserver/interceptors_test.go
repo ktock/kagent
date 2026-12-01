@@ -17,6 +17,7 @@ import (
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	runtimev1 "github.com/kagent-dev/kagent/go/api/gen/kagent/runtime/v1"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
+	"github.com/kagent-dev/kagent/go/core/internal/runtimeauth"
 	"github.com/kagent-dev/kagent/go/core/internal/service/serviceerrors"
 	pkgauth "github.com/kagent-dev/kagent/go/core/pkg/auth"
 )
@@ -271,5 +272,17 @@ func TestRecoverUnaryInterceptor(t *testing.T) {
 	}
 	if got := status.Convert(err).Message(); got != "internal server error" {
 		t.Fatalf("message = %q", got)
+	}
+}
+
+// TestIncomingHeadersForwardDelegatedSession confirms the Session a delegated runtime names reaches authentication, which sees only forwarded metadata.
+func TestIncomingHeadersForwardDelegatedSession(t *testing.T) {
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("authorization", "Bearer token", "x-kagent-delegated-session", "session-id"))
+	headers := incomingHTTPHeaders(ctx)
+	if got := headers.Get(runtimeauth.DelegatedSessionHeader); got != "session-id" {
+		t.Fatalf("delegated Session header = %q, want it forwarded", got)
+	}
+	if got := headers.Get("Authorization"); got != "Bearer token" {
+		t.Fatalf("Authorization = %q, want it forwarded", got)
 	}
 }

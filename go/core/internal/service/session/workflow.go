@@ -138,6 +138,10 @@ func (w *ActorWorkflow) execute(ctx context.Context, operation *database.Session
 	if err != nil {
 		return w.failPreparation(ctx, operation, fmt.Errorf("load prepared revision: %w", err))
 	}
+	actors := w.actors
+	if revision.DelegationURL != "" {
+		actors = substrate.DelegatedActors{}
+	}
 	var snapshot *database.SessionTaskSnapshot
 	var tagName string
 	if kind == apiv1.RuntimeOperation_RUNTIME_OPERATION_CREATE && operation.SourceCheckpointID != nil {
@@ -163,11 +167,11 @@ func (w *ActorWorkflow) execute(ctx context.Context, operation *database.Session
 	var transition *substrate.ActorTransition
 	switch {
 	case database.CrashRecoveryAdmitted(session):
-		transition, err = substrate.PrepareActorRevert(ctx, w.actors, binding)
+		transition, err = substrate.PrepareActorRevert(ctx, actors, binding)
 	case operation.ExecutorID != uuid.Nil:
-		transition, err = substrate.PrepareActorRetry(ctx, w.actors, binding, kind, creation)
+		transition, err = substrate.PrepareActorRetry(ctx, actors, binding, kind, creation)
 	default:
-		transition, err = substrate.PrepareActorTransition(ctx, w.actors, binding, kind, creation)
+		transition, err = substrate.PrepareActorTransition(ctx, actors, binding, kind, creation)
 	}
 	if err != nil {
 		return w.failPreparation(ctx, operation, err)
@@ -203,7 +207,7 @@ func (w *ActorWorkflow) execute(ctx context.Context, operation *database.Session
 		defer cancel()
 		err = errors.Join(err, w.store.ReleaseRuntimeOperation(finishCtx, sessionID, operation.ID, executorID))
 	}()
-	if err := substrate.ApplyActorTransition(ctx, w.actors, transition); err != nil {
+	if err := substrate.ApplyActorTransition(ctx, actors, transition); err != nil {
 		return nil, fmt.Errorf("lifecycle operation %s remains pending: %w", operation.ID, err)
 	}
 	var authority string

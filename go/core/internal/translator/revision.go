@@ -15,6 +15,7 @@ import (
 	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
 	"github.com/kagent-dev/kagent/go/api/bootstrap"
 	runtimev1 "github.com/kagent-dev/kagent/go/api/gen/kagent/runtime/v1"
+	"github.com/kagent-dev/kagent/go/api/v1alpha3"
 	"github.com/kagent-dev/kagent/go/core/internal/egress"
 	"github.com/kagent-dev/kagent/go/core/pkg/egresspolicy"
 )
@@ -63,10 +64,15 @@ type Revision struct {
 	AgentCard   *a2apb.AgentCard
 	SkillImages []SkillImage
 
-	// WorkerPoolName, SandboxClass and SnapshotLocation control Substrate placement and state.
+	// WorkerPoolName, SandboxClass, SnapshotLocation and SnapshotScope control Substrate placement and state.
 	WorkerPoolName   string
 	SandboxClass     atev1.SandboxClass
 	SnapshotLocation string
+	SnapshotScope    v1alpha3.SnapshotScope
+	// DelegationURL is the base URL of the external A2A runtime that owns the actors of this revision's Sessions, or empty when kagent owns them.
+	DelegationURL string
+	// DelegationServiceAccount is the namespace/name of the ServiceAccount the external runtime authenticates as.
+	DelegationServiceAccount string
 
 	// Provenance records non-secret source configuration for diagnostics. Revision
 	// identity comes from compiled runtime inputs, not this source snapshot.
@@ -120,6 +126,9 @@ func (r *Revision) Digest() (RevisionID, error) {
 		TokenPassthroughTargets []egresspolicy.GatewayTarget `json:"tokenPassthroughTargets,omitempty"`
 		EgressDestinations      []string                     `json:"egressDestinations"`
 		SandboxClass            atev1.SandboxClass           `json:"sandboxClass"`
+		DelegationURL           string                       `json:"delegationURL,omitempty"`
+		DelegationAccount       string                       `json:"delegationServiceAccount,omitempty"`
+		SnapshotScope           v1alpha3.SnapshotScope       `json:"snapshotScope,omitempty"`
 
 		// Placement now matches the pool's namespace as well as its name.
 		// Hash it explicitly so existing immutable templates do not conflict after upgrades.
@@ -132,7 +141,9 @@ func (r *Revision) Digest() (RevisionID, error) {
 		SkillImages:    r.SkillImages,
 		WorkerPoolName: r.WorkerPoolName, SnapshotLocation: r.SnapshotLocation,
 		TokenPassthroughTargets: r.TokenPassthroughTargets, Credentials: r.Credentials, EgressDestinations: r.EgressDestinations,
-		SandboxClass: sandboxClass, WorkerPoolNamespace: r.Namespace,
+		SandboxClass: sandboxClass, WorkerPoolNamespace: r.Namespace, DelegationURL: r.DelegationURL,
+		DelegationAccount: r.DelegationServiceAccount,
+		SnapshotScope:     r.SnapshotScope,
 	})
 	if err != nil {
 		return RevisionID{}, fmt.Errorf("marshal runtime revision inputs: %w", err)

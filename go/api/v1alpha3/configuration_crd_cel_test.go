@@ -198,6 +198,55 @@ func TestConfigurationCRDValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("Harness delegation snapshot scope", func(t *testing.T) {
+		for _, test := range []struct {
+			name    string
+			url     string
+			scope   SnapshotScope
+			wantErr string
+		}{
+			{name: "full with delegation", url: "http://runtime.example.svc", scope: SnapshotScopeFull},
+			{name: "data with delegation", url: "http://runtime.example.svc", scope: SnapshotScopeData},
+			{name: "full without delegation", scope: SnapshotScopeFull, wantErr: "delegationSnapshotScope requires delegationURL"},
+			{name: "unknown scope", url: "http://runtime.example.svc", scope: "Memory", wantErr: "Unsupported value"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				harness := validHarness(namespace, "scope-"+strings.ReplaceAll(test.name, " ", "-"), HarnessSpec{Kagent: &KagentHarness{}})
+				harness.Spec.DelegationURL = test.url
+				harness.Spec.DelegationSnapshotScope = test.scope
+				err := cl.Create(ctx, harness)
+				if test.wantErr != "" {
+					require.ErrorContains(t, err, test.wantErr)
+					return
+				}
+				require.NoError(t, err)
+			})
+		}
+	})
+
+	t.Run("Harness delegation capabilities", func(t *testing.T) {
+		for _, test := range []struct {
+			name    string
+			url     string
+			wantErr string
+		}{
+			{name: "with delegation", url: "http://runtime.example.svc"},
+			{name: "without delegation", wantErr: "delegationCapabilities requires delegationURL"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				harness := validHarness(namespace, "capabilities-"+strings.ReplaceAll(test.name, " ", "-"), HarnessSpec{Kagent: &KagentHarness{}})
+				harness.Spec.DelegationURL = test.url
+				harness.Spec.DelegationCapabilities = &DelegationCapabilities{}
+				err := cl.Create(ctx, harness)
+				if test.wantErr != "" {
+					require.ErrorContains(t, err, test.wantErr)
+					return
+				}
+				require.NoError(t, err)
+			})
+		}
+	})
+
 	t.Run("Harness image defaulting", func(t *testing.T) {
 		for _, variant := range []struct {
 			name string

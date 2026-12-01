@@ -74,6 +74,12 @@ type RuntimeRevision struct {
 	ActorTemplateName       string
 	ActorTemplateUID        string
 	ActorTemplateSpecDigest string
+	// DelegationURL is the base URL of the external A2A runtime that owns the actors of this revision's Sessions, or empty when kagent owns them.
+	DelegationURL string
+	// DelegationServiceAccount is the namespace/name of the ServiceAccount the external runtime authenticates as.
+	DelegationServiceAccount string
+	// DeletedAt is when the revision was marked for deletion, which keeps it from being referenced, or nil.
+	DeletedAt *time.Time
 }
 
 // SessionQuery narrows a page of sessions to an optional Agent.

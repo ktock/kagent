@@ -2,8 +2,10 @@ package a2agateway
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -15,8 +17,10 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
+	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/substrate"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
 )
@@ -95,5 +99,54 @@ func TestRuntimeDialerRoutesUnaryAndStreamingCalls(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("runtime did not receive every call")
 		}
+	}
+}
+
+type runtimeTestRevisions struct{ revision *database.RuntimeRevision }
+
+func (r runtimeTestRevisions) GetRuntimeRevision(context.Context, string) (*database.RuntimeRevision, error) {
+	return r.revision, nil
+}
+
+// TestRuntimeDialerSendsPlainMessagesToNonStreamingRuntime confirms a streaming call reaches a delegated runtime as a plain send when the Agent's card says the runtime doesn't stream, and every call carries the Session's revision.
+func TestRuntimeDialerSendsPlainMessagesToNonStreamingRuntime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		capabilities *a2apb.AgentCapabilities
+		want         string
+	}{
+		"not streaming": {capabilities: &a2apb.AgentCapabilities{Streaming: new(false)}, want: "SendMessage"},
+		"streaming":     {capabilities: &a2apb.AgentCapabilities{Streaming: new(true)}, want: "SendStreamingMessage"},
+		"unstated":      {want: "SendStreamingMessage"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			methods := make(chan string, 1)
+			revisions := make(chan string, 1)
+			runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Method string `json:"method"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				methods <- body.Method
+				revisions <- r.Header.Get(apia2a.RevisionHeader)
+				http.Error(w, "observed", http.StatusTeapot)
+			}))
+			t.Cleanup(runtime.Close)
+			dialer, err := NewRuntimeDialer(&configv1.SubstrateConfig{RouterUrl: new("http://127.0.0.1:1")}, &runtimeTestAuth{})
+			require.NoError(t, err)
+			dialer.WithRevisions(runtimeTestRevisions{revision: &database.RuntimeRevision{
+				DelegationURL: runtime.URL,
+				AgentCard:     &a2apb.AgentCard{Capabilities: tc.capabilities},
+			}})
+			ctx := auth.AuthSessionTo(t.Context(), auth.ControlPlaneSession{})
+			client, err := dialer.Dial(ctx, &apiv1.Session{Id: "session", PreparedRevision: "revision-1", Agent: &apiv1.AgentProvenance{Ref: &apiv1.ResourceReference{Namespace: "team", Name: "agent"}}})
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, client.Destroy()) })
+			send := &a2atype.SendMessageRequest{Message: a2atype.NewMessage(a2atype.MessageRoleUser, a2atype.NewTextPart("hello"))}
+			for _, err := range client.SendStreamingMessage(ctx, send) {
+				require.Error(t, err)
+			}
+			require.Equal(t, tc.want, <-methods)
+			require.Equal(t, "revision-1", <-revisions, "a delegated runtime runs the Session from its revision")
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/kagent-dev/kagent/go/core/internal/runtimeauth"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -33,6 +34,8 @@ var forwardedMetadataKeys = map[string]string{
 	"x-user-id":     "X-User-Id",
 	"x-agent-name":  "X-Agent-Name",
 	"x-share-token": "X-Share-Token",
+	// The external runtime of a delegated revision names the Session it acts for.
+	"x-kagent-delegated-session": runtimeauth.DelegatedSessionHeader,
 }
 
 func authenticationUnaryInterceptor(authenticator auth.AuthProvider, shareStore sessionsvc.ShareStore, policies MethodPolicies, identity *agentidentity.Service, bootstrapService *bootstrap.Service) grpc.UnaryServerInterceptor {
